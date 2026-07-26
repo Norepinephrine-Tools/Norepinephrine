@@ -1,515 +1,517 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Norepinephrine Kernel</title>
-<style>
-  html, body { margin: 0; padding: 0; height: 100%; background: #000; color: #ccc; overflow: hidden; font-family: monospace; }
-  #root { position: fixed; inset: 0; }
-
-  /* Recovery shell */
-  #recovery {
-    display: none;
-    position: fixed; inset: 0;
-    background: #000; color: #ccc;
-    font: 14px monospace;
-    padding: 12px; box-sizing: border-box;
-    overflow-y: auto;
-    z-index: 9000;
-  }
-  #recovery.active { display: block; }
-  #recovery div { white-space: pre-wrap; }
-  #recovery input { background: transparent; border: none; outline: none; color: #ccc; font: inherit; width: 100%; }
-
-  /* Secure Kernel Prompt Overlay */
-  #secure-overlay {
-    display: none;
-    position: fixed; inset: 0;
-    background: rgba(0, 0, 0, 0.85);
-    z-index: 999999;
-    align-items: center; justify-content: center;
-    backdrop-filter: blur(4px);
-  }
-  .secure-box {
-    background: #111;
-    border: 1px solid #ff4444;
-    padding: 20px; width: 400px; max-width: 90%;
-    box-shadow: 0 0 20px rgba(255, 68, 68, 0.2);
-    text-align: center;
-  }
-  .secure-box h2 { margin: 0 0 15px 0; color: #ff4444; font-size: 18px; text-transform: uppercase; }
-  .secure-box p { margin: 0 0 20px 0; font-size: 14px; line-height: 1.4; }
-  .secure-box button {
-    background: #222; border: 1px solid #555; color: #ccc;
-    padding: 8px 16px; margin: 0 5px; cursor: pointer; font: inherit;
-  }
-  .secure-box button:hover { background: #333; }
-  .secure-box button.allow { border-color: #44ff44; color: #44ff44; }
-  .secure-box button.allow:hover { background: rgba(68, 255, 68, 0.1); }
-</style>
+    <meta charset="UTF-8">
+    <title>Norepinephrine</title>
+    <style>
+        :root { --glow: #ffffff; --bg: #0a0c10; --dim: #8b949e; --blue: #58a6ff; --warn: #ffcc00; --danger: #ff4444; }
+        body { margin: 0; background: var(--bg); color: var(--glow); font-family: 'Consolas', monospace; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        #output { flex: 1; padding: 25px; overflow-y: auto; white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
+        .input-row { display: flex; align-items: center; padding: 15px 25px; background: #000; border-top: 1px solid #21262d; }
+        #tIn { flex: 1; background: transparent; border: none; color: var(--glow); outline: none; font-family: inherit; font-size: 16px; margin-left: 10px; }
+        .prompt { color: var(--blue); font-weight: bold; }
+        .cmd { color: #d2a8ff; font-weight: bold; }
+        .warning-text { color: var(--warn); }
+        .danger-text { color: var(--danger); font-weight: bold; }
+        .dim { color: var(--dim); }
+        hr { border: 0; border-top: 1px solid #21262d; margin: 10px 0; }
+    </style>
 </head>
 <body>
 
-<div id="root"></div>
-
-<div id="recovery">
-  <div id="recovery-out"></div>
-  <div>&gt; <input id="recovery-in" autocomplete="off" spellcheck="false" style="width:80%"></div>
-</div>
-
-<div id="secure-overlay">
-  <div class="secure-box">
-    <h2>System Security Alert</h2>
-    <p id="secure-msg">An application is requesting access to a secure resource.</p>
-    <div>
-      <button id="secure-deny">DENY</button>
-      <button id="secure-allow" class="allow">ALLOW</button>
-    </div>
-  </div>
+<div id="output"></div>
+<div class="input-row" id="input-container">
+    <span class="prompt">></span>
+    <input id="tIn" autocomplete="off" autofocus spellcheck="false">
 </div>
 
 <script>
-(function () {
-  'use strict';
-  const VERSION = '3.1.0';
-  const root = document.getElementById('root');
-  const rec = document.getElementById('recovery');
-  const recOut = document.getElementById('recovery-out');
-  const recIn = document.getElementById('recovery-in');
+// ==========================================
+// SAFE MODE DETECTION
+// ==========================================
+const _hasPlugins = JSON.parse(localStorage.getItem("plugins") || "[]").length > 0;
+let _safeMode = new URLSearchParams(window.location.search).has("safe");
+let _safeModeKeyCount = 0;
+let _safeModeKeyWindow = null;
 
-  // ---------------------------------------------------------------
-  // KERNEL STORAGE & HWID
-  // ---------------------------------------------------------------
-  const storage = {
-    get: (k) => localStorage.getItem(k),
-    set: (k, v) => localStorage.setItem(k, v),
-    remove: (k) => localStorage.removeItem(k),
-    getJSON: (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v === null ? d : v; } catch (e) { return d; } },
-    setJSON: (k, v) => localStorage.setItem(k, JSON.stringify(v))
-  };
+// ==========================================
+// MAIN TERMINAL LOGIC
+// ==========================================
+const out = document.getElementById("output");
+const tin = document.getElementById("tIn");
+let history = [];
+let historyIndex = -1;
 
-  const hwid = (() => {
-    let id = storage.get('nore_hwid');
-    if (!id) { id = 'ID-' + Math.random().toString(36).slice(2, 11) + '-' + Date.now(); storage.set('nore_hwid', id); }
-    return id;
-  })();
+const VERSION_STRING = `
+███╗   ██╗ ██████╗ ██████╗ ███████╗██████╗ ██╗███╗   ██╗███████╗██████╗ ██╗  ██╗██████╗ ██╗███╗   ██╗███████╗
+████╗  ██║██╔═══██╗██╔══██╗██╔════╝██╔══██╗██║████╗  ██║██╔════╝██╔══██╗██║  ██║██╔══██╗██║████╗  ██║██╔════╝
+██╔██╗ ██║██║   ██║██████╔╝█████╗  ██████╔╝██║██╔██╗ ██║█████╗  ██████╔╝███████║██████╔╝██║██╔██╗ ██║█████╗  
+██║╚██╗██║██║   ██║██╔══██╗██╔══╝  ██╔═══╝ ██║██║╚██╗██║██╔══╝  ██╔═══╝ ██╔══██║██╔══██╗██║██║╚██╗██║██╔══╝  
+██║ ╚████║╚██████╔╝██║  ██║███████╗██║     ██║██║ ╚████║███████╗██║     ██║  ██║██║  ██║██║██║ ╚████║███████╗
+╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝╚══════╝╚═╝     ╚═╝╚═╝  ╚═══╝╚══════╝╚═╝     ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝╚═╝  ╚═══╝╚══════╝                                                                                                          
+Release v1.0 Build 1
+`;
 
-  // ---------------------------------------------------------------
-  // INDEXEDDB VIRTUAL FILE SYSTEM
-  // ---------------------------------------------------------------
-  let db = null;
-  const initVFSDB = () => new Promise((resolve, reject) => {
-    const req = indexedDB.open('NorepinephrineVFS', 1);
-    req.onupgradeneeded = (e) => {
-      const d = e.target.result;
-      if (!d.objectStoreNames.contains('files')) {
-        d.createObjectStore('files', { keyPath: 'path' });
-      }
-    };
-    req.onsuccess = (e) => { db = e.target.result; resolve(db); };
-    req.onerror = () => reject('Failed to open IndexedDB VFS');
-  });
+let tosVersionRemote = null;
+let tosContent = "";
+let tosAcceptedVersion = null;
 
-  const vfs = {
-    _normalize: (path) => {
-      if (!path) path = '/root/';
-      if (!path.startsWith('/root')) {
-        path = '/root/' + path.replace(/^\/+/, '');
-      }
-      return path.replace(/\/+/g, '/');
-    },
+// Confirmation state
+let _awaitingConfirm = false;
+let _confirmCallback = null;
 
-    _formatData: (path, content, mode = 'write') => {
-      if (mode === 'write') {
-        if (path.endsWith('.json') && typeof content !== 'string') {
-          return JSON.stringify(content, null, 2);
-        }
-        return content;
-      } else {
-        if (path.endsWith('.json') && typeof content === 'string') {
-          try { return JSON.parse(content); } catch (e) { return content; }
-        }
-        return content;
-      }
-    },
+// Plugin Storage Architecture
+window.customCommands = {};
+window.customHelp = {};
 
-    mkdir: (path) => new Promise((resolve, reject) => {
-      const norm = vfs._normalize(path);
-      const tx = db.transaction('files', 'readwrite');
-      const store = tx.objectStore('files');
-      const node = { path: norm, type: 'dir', created: Date.now(), updated: Date.now() };
-      const req = store.put(node);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => reject('Failed to create directory');
-    }),
+window.registerCommand = function(cmdName, description, handlerFunction) {
+    window.customCommands[cmdName.toLowerCase()] = handlerFunction;
+    window.customHelp[cmdName.toLowerCase()] = description;
+};
 
-    write: (path, content) => new Promise((resolve, reject) => {
-      const norm = vfs._normalize(path);
-      const formatted = vfs._formatData(norm, content, 'write');
-      const tx = db.transaction('files', 'readwrite');
-      const store = tx.objectStore('files');
-      const node = { path: norm, type: 'file', content: formatted, updated: Date.now() };
-      const req = store.put(node);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => reject('Failed to write file');
-    }),
+function setStorage(name, value) {
+    try { localStorage.setItem(name, value); } catch(e) {}
+}
 
-    read: (path) => new Promise((resolve, reject) => {
-      const norm = vfs._normalize(path);
-      const tx = db.transaction('files', 'readonly');
-      const store = tx.objectStore('files');
-      const req = store.get(norm);
-      req.onsuccess = () => {
-        if (!req.result) return resolve(null);
-        if (req.result.type === 'dir') return resolve('[Directory]');
-        resolve(vfs._formatData(norm, req.result.content, 'read'));
-      };
-      req.onerror = () => reject('Failed to read file');
-    }),
+function getStorage(name) {
+    try { return localStorage.getItem(name); } catch(e) { return null; }
+}
 
-    remove: (path) => new Promise((resolve, reject) => {
-      const norm = vfs._normalize(path);
-      const tx = db.transaction('files', 'readwrite');
-      const store = tx.objectStore('files');
-      const req = store.delete(norm);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => reject('Failed to remove node');
-    }),
+const print = (t, html = false) => {
+    const div = document.createElement("div");
+    if (t === undefined) return;
+    const textContent = typeof t === 'object' ? JSON.stringify(t, null, 2) : String(t);
+    html ? div.innerHTML = textContent : div.textContent = textContent;
+    out.appendChild(div);
+    out.scrollTop = out.scrollHeight;
+};
 
-    list: (dir = '/root/') => new Promise((resolve, reject) => {
-      let norm = vfs._normalize(dir);
-      if (!norm.endsWith('/')) norm += '/';
-      const tx = db.transaction('files', 'readonly');
-      const store = tx.objectStore('files');
-      const req = store.getAllKeys();
-      req.onsuccess = () => {
-        const items = new Set();
-        req.result.forEach(k => {
-          if (k.startsWith(norm) && k !== norm) {
-            const relative = k.slice(norm.length);
-            const slashIndex = relative.indexOf('/');
-            if (slashIndex === -1) items.add(relative);
-            else items.add(relative.slice(0, slashIndex) + '/');
-          }
-        });
-        resolve(Array.from(items).sort());
-      };
-      req.onerror = () => reject('Failed to list directory');
-    })
-  };
-
-  // ---------------------------------------------------------------
-  // PROCESS SCHEDULER & PID MANAGER
-  // ---------------------------------------------------------------
-  let nextPID = 100;
-  const processTable = new Map();
-
-  class Process {
-    constructor(name, execFn, parentPID = 0) {
-      this.pid = nextPID++;
-      this.name = name;
-      this.parentPID = parentPID;
-      this.state = 'RUNNING';
-      this.execFn = execFn;
-      this.stdin = [];
-      this.stdout = [];
-      this.stderr = [];
-      this.ipcListeners = [];
+// Live-updating users online line
+let _usersOnlineDiv = null;
+function printUsersOnline(count) {
+    if (!_usersOnlineDiv) {
+        _usersOnlineDiv = document.createElement("div");
+        out.appendChild(_usersOnlineDiv);
     }
+    _usersOnlineDiv.innerHTML = `<span class="dim">${count} user${count === 1 ? "" : "s"} online</span>`;
+    out.scrollTop = out.scrollHeight;
+}
 
-    sendSignal(sig) {
-      switch (sig) {
-        case 'SIGKILL':
-        case 'SIGTERM':
-          this.state = 'ZOMBIE';
-          processTable.delete(this.pid);
-          events.emit('process-terminated', this.pid);
-          break;
-        case 'SIGSTOP':
-          this.state = 'SUSPENDED';
-          break;
-        case 'SIGCONT':
-          this.state = 'RUNNING';
-          break;
-      }
-    }
-  }
-
-  const pids = {
-    spawn: (name, execFn, parentPID = 0) => {
-      const proc = new Process(name, execFn, parentPID);
-      processTable.set(proc.pid, proc);
-      events.emit('process-spawned', { pid: proc.pid, name });
-      try {
-        proc.execFn(proc);
-      } catch (e) {
-        proc.stderr.push(e.message);
-        proc.sendSignal('SIGKILL');
-      }
-      return proc.pid;
-    },
-    kill: (pid, signal = 'SIGTERM') => {
-      const proc = processTable.get(pid);
-      if (proc) {
-        proc.sendSignal(signal);
-        return true;
-      }
-      return false;
-    },
-    list: () => Array.from(processTable.values()).map(p => ({ pid: p.pid, name: p.name, state: p.state, ppid: p.parentPID }))
-  };
-
-  // ---------------------------------------------------------------
-  // INTER-PROCESS COMMUNICATION (IPC)
-  // ---------------------------------------------------------------
-  const ipc = {
-    send: (targetPID, channel, data) => {
-      const proc = processTable.get(targetPID);
-      if (proc && proc.state === 'RUNNING') {
-        proc.ipcListeners.forEach(cb => cb({ channel, data, sender: targetPID }));
-        return true;
-      }
-      return false;
-    },
-    listen: (pid, callback) => {
-      const proc = processTable.get(pid);
-      if (proc) {
-        proc.ipcListeners.push(callback);
-      }
-    }
-  };
-
-  // ---------------------------------------------------------------
-  // SECURE KEYS SYSTEM
-  // ---------------------------------------------------------------
-  let masterCryptoKey = null;
-  const sessionApprovals = new Set();
-
-  const secOverlay = document.getElementById('secure-overlay');
-  const secMsg = document.getElementById('secure-msg');
-  const btnAllow = document.getElementById('secure-allow');
-  const btnDeny = document.getElementById('secure-deny');
-
-  async function initCrypto() {
-    let rawJwk = storage.getJSON('nore_master_jwk', null);
-    if (!rawJwk) {
-      masterCryptoKey = await crypto.subtle.generateKey(
-        { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]
-      );
-      rawJwk = await crypto.subtle.exportKey("jwk", masterCryptoKey);
-      storage.setJSON('nore_master_jwk', rawJwk);
-    } else {
-      masterCryptoKey = await crypto.subtle.importKey(
-        "jwk", rawJwk, { name: "AES-GCM" }, true, ["encrypt", "decrypt"]
-      );
-    }
-  }
-
-  function requestUserPermission(msg) {
-    return new Promise(resolve => {
-      secMsg.innerHTML = msg;
-      secOverlay.style.display = 'flex';
-      
-      const cleanup = () => {
-        btnAllow.onclick = null; btnDeny.onclick = null;
-        secOverlay.style.display = 'none';
-      };
-
-      btnAllow.onclick = () => { cleanup(); resolve(true); };
-      btnDeny.onclick = () => { cleanup(); resolve(false); };
-    });
-  }
-
-  const bufToBase64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
-  const base64ToBuf = (b64) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-
-  const secureKeys = {
-    read: async (keyName) => {
-      if (!sessionApprovals.has(keyName)) {
-        const allowed = await requestUserPermission(`Access requested to secure key:<br><br><b style="color:#fff">${keyName}</b>`);
-        if (!allowed) throw new Error("Denied secure key: " + keyName);
-        sessionApprovals.add(keyName);
-      }
-      const payload = storage.getJSON(`nore_vault_${keyName}`, null);
-      if (!payload) return null;
-      const iv = base64ToBuf(payload.iv);
-      const data = base64ToBuf(payload.data);
-      const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, masterCryptoKey, data);
-      return new TextDecoder().decode(decrypted);
-    },
-    write: async (keyName, value) => {
-      if (!sessionApprovals.has(keyName)) {
-        const allowed = await requestUserPermission(`Write access requested to secure key:<br><br><b style="color:#fff">${keyName}</b>`);
-        if (!allowed) throw new Error("Denied secure key: " + keyName);
-        sessionApprovals.add(keyName);
-      }
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const encoded = new TextEncoder().encode(value);
-      const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, masterCryptoKey, encoded);
-      storage.setJSON(`nore_vault_${keyName}`, { iv: bufToBase64(iv), data: bufToBase64(encrypted) });
-      return true;
-    }
-  };
-
-  // ---------------------------------------------------------------
-  // SYSCALL SECURITY GATEWAY
-  // ---------------------------------------------------------------
-  const syscalls = {
-    read: (path) => vfs.read(path),
-    write: (path, data) => vfs.write(path, data),
-    mkdir: (path) => vfs.mkdir(path),
-    spawn: (name, fn, ppid) => pids.spawn(name, fn, ppid),
-    kill: (pid, sig) => pids.kill(pid, sig),
-    ipcSend: (pid, channel, data) => ipc.send(pid, channel, data),
-    requestPermission: (reason) => requestUserPermission(reason)
-  };
-
-  // ---------------------------------------------------------------
-  // EVENT BUS & CONFIG
-  // ---------------------------------------------------------------
-  const listeners = {};
-  const events = {
-    on: (name, fn) => { (listeners[name] ||= []).push(fn); return () => events.off(name, fn); },
-    off: (name, fn) => { if (listeners[name]) listeners[name] = listeners[name].filter((f) => f !== fn); },
-    emit: (name, data) => { (listeners[name] || []).forEach((fn) => { try { fn(data); } catch (e) { console.error('[Kernel event error]', name, e); } }); }
-  };
-
-  const config = storage.getJSON('nore_config', { environment: null, plugins: [], early_plugins: [] });
-  const saveConfig = () => storage.setJSON('nore_config', config);
-
-  // ---------------------------------------------------------------
-  // REGISTRIES & TOS
-  // ---------------------------------------------------------------
-  const commandRegistry = {};
-  const registerCommand = (name, description, fn) => { commandRegistry[name.toLowerCase()] = { description, fn }; };
-
-  const appRegistry = {};
-  const registerApp = (id, meta) => {
-    appRegistry[id] = { id, name: meta.name || id, icon: meta.icon || '', launch: meta.launch };
-    events.emit('app-registered', id);
-  };
-
-  const tos = {
-    content: '',
-    version: '104',
-    get accepted() { return storage.get('tosver') === this.version; },
-    accept() { storage.set('tosver', this.version); events.emit('tos-accepted'); }
-  };
-
-  // ---------------------------------------------------------------
-  // BUILT-IN COMMANDS (Restored setenv, getenv, wipe, safemode, etc.)
-  // ---------------------------------------------------------------
-  registerCommand('help', 'List commands.', () => Object.entries(commandRegistry).map(([n, c]) => `${n} — ${c.description}`).join('\n'));
-  registerCommand('version', 'Norepinephrine version.', () => ({ version: VERSION }));
-  registerCommand('reboot', 'Reload kernel.', () => location.reload());
-  registerCommand('safemode', 'Reboot straight to recovery.', () => { location.href = location.pathname + '?safe=true'; });
-  registerCommand('wipe', 'Wipe local data and reload.', () => { localStorage.clear(); indexedDB.deleteDatabase('NorepinephrineVFS'); location.reload(); });
-  
-  registerCommand('setenv', 'Set active environment URL. Usage: setenv <url>', (url) => {
-    config.environment = url || null;
-    saveConfig();
-    return 'Environment set. Type "reboot" to boot into it.';
-  });
-  registerCommand('getenv', 'Get active environment URL.', () => config.environment || 'None set');
-
-  registerCommand('tos', 'View Terms of Service.', () => tos.content || 'TOS not loaded.');
-  registerCommand('accept', 'Accept Terms of Service.', () => { tos.accept(); return 'TOS accepted.'; });
-
-  registerCommand('ps', 'List active processes.', () => pids.list());
-  registerCommand('kill', 'Kill process PID.', (pid) => pids.kill(parseInt(pid, 10)) ? 'Killed.' : 'Process not found.');
-  registerCommand('ls', 'List directory files. Usage: ls [path]', async (path = '/root/') => (await vfs.list(path)).join('\n') || '(empty)');
-  registerCommand('touch', 'Write a file. Usage: touch <path> [content]', async (path, ...content) => { await vfs.write(path, content.join(' ')); return 'File written.'; });
-  registerCommand('cat', 'Read a file. Usage: cat <path>', async (path) => { const f = await vfs.read(path); return f === null ? 'File not found.' : f; });
-
-  // ---------------------------------------------------------------
-  // PUBLIC KERNEL EXPOSE
-  // ---------------------------------------------------------------
-  window.Kernel = {
-    version: VERSION,
-    hwid,
-    root,
-    storage,
-    vfs,
-    pids,
-    ipc,
-    sys: syscalls,
-    keys: secureKeys,
-    events,
-    tos,
-    config: { get: () => JSON.parse(JSON.stringify(config)), save: saveConfig },
-    commands: commandRegistry,
-    registerCommand,
-    apps: appRegistry,
-    registerApp,
-    run: (line) => execCommandLine(line, (t) => console.log(t))
-  };
-
-  // ---------------------------------------------------------------
-  // RECOVERY & BOOT SEQUENCE
-  // ---------------------------------------------------------------
-  function recPrint(t) {
-    const d = document.createElement('div');
-    d.textContent = t;
-    recOut.appendChild(d);
-    rec.scrollTop = rec.scrollHeight;
-  }
-
-  function enterRecovery(reason) {
-    rec.classList.add('active');
-    recPrint(`Norepinephrine Recovery Shell v${VERSION}`);
-    if (reason) recPrint(reason);
-    recPrint('Type "help" for commands.');
-    recIn.focus();
-  }
-
-  async function execCommandLine(line, printFn) {
-    const trimmed = (line || '').trim();
-    if (!trimmed) return;
-    printFn('> ' + trimmed);
-    const args = trimmed.match(/(?:[^\s"]+|"[^"]*")+/g).map(s => s.replace(/(^"|"$)/g, ''));
-    const name = args.shift();
-
-    const c = commandRegistry[name.toLowerCase()];
-    if (!c) { printFn('Unknown command: ' + name); return; }
+async function loadTOS() {
     try {
-      const result = await c.fn(...args);
-      if (result !== undefined) printFn(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
-    } catch (err) { printFn('Error: ' + err.message); }
-  }
-
-  recIn.addEventListener('keydown', async (e) => {
-    if (e.key === 'Enter') {
-      const val = recIn.value; recIn.value = '';
-      await execCommandLine(val, recPrint);
+        const r = await fetch("https://raw.githubusercontent.com/Norepinephrine-Tools/Terms/refs/heads/main/TOS.txt");
+        if (!r.ok) throw new Error("Network response failed");
+        const text = await r.text();
+        const lines = text.split("\n");
+        const first = lines[0].trim();
+        const match = first.match(/tosver\s*=\s*(\d+)/i);
+        if (match) {
+            tosVersionRemote = match[1];
+            tosContent = lines.slice(1).join("\n");
+        } else {
+            tosVersionRemote = "1";
+            tosContent = text;
+        }
+    } catch {
+        tosVersionRemote = "1";
+        tosContent = "Fallback TOS Loaded.\n1. Do not use this tool for malicious purposes.\n2. Standard terms apply.";
     }
-  });
+    tosAcceptedVersion = getStorage("tosver");
+}
 
-  window.addEventListener('load', async () => {
-    await initVFSDB();
-    await initCrypto();
-    await vfs.mkdir('/root/');
+function tosValid() {
+    return tosAcceptedVersion && tosVersionRemote && tosAcceptedVersion === tosVersionRemote;
+}
 
-    const params = new URLSearchParams(location.search);
-    if (params.has('safe') || params.has('recovery')) {
-      enterRecovery('Safe mode booted via URL parameter.');
-      return;
+const commands = {
+    "installer": "Launch the visual plugin installer.",
+    "plugin": "Manage plugins (add <url> | list | remove <index>).",
+    "safemode": "Reboot into safe mode (plugins skipped).",
+    "version": "Show current version info.",
+    "changelog": "Show recent updates.",
+    "tos": "Display Terms of Service.",
+    "accept": "Accept current Terms of Service.",
+    "stats": "View current users.",
+    "reboot": "Reloads Norepinephrine.",
+    "reinstall": "Wipe all local data and reload fresh.",
+    "clear": "Clear screen.",
+    "help": "Show this menu."
+};
+
+async function handle(input) {
+    const raw = input.trim();
+    if (!raw) return;
+
+    // Confirmation prompt handler
+    if (_awaitingConfirm) {
+        print(`\n> ${raw}`);
+        const choice = raw.toLowerCase();
+        if (choice === 'y') {
+            const cb = _confirmCallback;
+            _awaitingConfirm = false;
+            _confirmCallback = null;
+            await cb();
+        } else {
+            print("Cancelled.");
+            _awaitingConfirm = false;
+            _confirmCallback = null;
+        }
+        return;
     }
 
-    if (!config.environment) {
-      enterRecovery('No environment set. Use "setenv <url>" then "reboot".');
-      return;
+    print(`\n> ${raw}`);
+    history.push(raw);
+    historyIndex = history.length;
+
+    const parts = raw.split(" ");
+    const cmd = parts[0].toLowerCase();
+    const subCmd = parts[1] ? parts[1].toLowerCase() : "";
+    const args = parts.slice(2).join(" ");
+
+    // BULLETPROOF TOS GUARD
+    if (!tosValid() && cmd !== "tos" && cmd !== "accept") {
+        if (!tosAcceptedVersion) {
+            return print("You must accept the Terms of Service. Type 'tos' to read, then 'accept'.");
+        }
+        if (tosAcceptedVersion !== tosVersionRemote) {
+            return print("TOS updated. You must reaccept. Type 'tos' to read, then 'accept'.");
+        }
     }
 
+    const isBuiltIn = commands.hasOwnProperty(cmd) || cmd === "installer" || cmd === "plugin";
+    const isCustom = window.customCommands.hasOwnProperty(cmd);
+
+    // Handle Custom Installed Commands
+    if (isCustom && !isBuiltIn) {
+        try {
+            await window.customCommands[cmd](parts.slice(1).join(" "));
+        } catch (e) {
+            print(`Plugin Command Error: ${e.message}`);
+        }
+        return;
+    }
+
+    switch(cmd) {
+        case 'installer':
+            print("Preparing visual installer... Rebooting terminal.");
+            setStorage("run_installer", "true");
+            setTimeout(() => window.location.reload(), 1000);
+            break;
+
+        case 'plugin':
+            let pluginUrls = JSON.parse(getStorage("plugins") || "[]");
+
+            if (subCmd === "add" && args) {
+                if (pluginUrls.includes(args)) {
+                    print("Plugin already installed.");
+                } else {
+                    // Fetch plugin first to check for @requires before confirming
+                    let requires = [];
+                    try {
+                        const preCheck = await fetch(args + "?t=" + Date.now());
+                        if (preCheck.ok) {
+                            const preCode = await preCheck.text();
+                            requires = [...preCode.matchAll(/^\/\/\s*@requires\s+(.+)$/gm)]
+                                .map(m => m[1].trim())
+                                .filter(Boolean);
+                        }
+                    } catch { /* silent, confirmation still shown */ }
+
+                    print("<hr>", true);
+                    print(`<span class="warning-text">!! PLUGIN SECURITY WARNING !!</span>`, true);
+                    print(`Plugins run arbitrary code on your terminal.`);
+                    print(`Only install plugins from sources you trust.`);
+                    print(`<span class="dim">URL: ${args}</span>`, true);
+                    if (requires.length > 0) {
+                        print(`<span class="warning-text">This plugin requires the following dependencies to work:</span>`, true);
+                        requires.forEach(dep => print(`<span class="dim">  - ${dep}</span>`, true));
+                        print(`Dependencies will be loaded automatically.`);
+                    }
+                    print(`Add this plugin? (y/n)`);
+                    print("<hr>", true);
+                    _awaitingConfirm = true;
+                    _confirmCallback = async () => {
+                        pluginUrls.push(args);
+                        setStorage("plugins", JSON.stringify(pluginUrls));
+                        print(`Added plugin: ${args}. Restart terminal to apply.`);
+                    };
+                }
+            } else if (subCmd === "list") {
+                print("<hr>", true);
+                print("Installed Plugins:");
+                if (pluginUrls.length === 0) print(" - None installed.");
+                pluginUrls.forEach((url, i) => print(` [${i}] ${url}`));
+                print("<hr>", true);
+            } else if (subCmd === "remove" && args !== "") {
+                let idx = parseInt(args);
+                if (!isNaN(idx) && idx >= 0 && idx < pluginUrls.length) {
+                    let removed = pluginUrls.splice(idx, 1);
+                    setStorage("plugins", JSON.stringify(pluginUrls));
+                    print(`Removed plugin: ${removed}. Restart terminal to apply.`);
+                } else {
+                    print("Invalid index. Use 'plugin list' to find the index.");
+                }
+            } else if (subCmd === "remove") {
+                print("Usage: plugin remove <index>");
+            } else {
+                print("Usage: plugin add <url> | plugin list | plugin remove <index>");
+            }
+            break;
+
+        case 'safemode':
+            print("Rebooting into safe mode...");
+            setTimeout(() => {
+                const url = new URL(window.location.href);
+                url.searchParams.set("safe", "");
+                window.location.href = url.toString();
+            }, 500);
+            break;
+
+        case 'reboot':
+            print("Rebooting...");
+            setTimeout(() => window.location.reload(), 500);
+            break;
+
+        case 'version':
+            print("<hr>", true);
+            print(VERSION_STRING);
+            print("Status: Stable");
+            print("<hr>", true);
+            break;
+
+        case 'changelog':
+            print("<hr>", true);
+            print("1.0 — Stable Release");
+            print(" - Norepinephrine is officially out of beta.");
+            print(" - Plugin system stable with install, remove, list, and dependency support.");
+            print(" - Safe Mode via ?safe URL or safemode command.");
+            print(" - Plugin add security warning with dependency preview.");
+            print(" - Users online shown live under banner.");
+            print(" - Analytics fire-and-forget with 10 second timeout.");
+            print(" - Cache busting on all plugin and installer fetches.");
+            print(" - Installer falls back to normal terminal on error.");
+            print(" - reinstall and reboot commands.");
+            print(" - TOS system with remote version checking.");
+            print(" - Full plugin API: registerCommand, customCommands, customHelp.");
+            print("<hr>", true);
+            break;
+
+        case 'tos':
+            print("<hr>", true);
+            print(tosContent);
+            print("<hr>", true);
+            break;
+
+        case 'accept':
+            if (!tosVersionRemote) return print("Error: TOS not fully loaded yet.");
+            setStorage("tosver", tosVersionRemote);
+            tosAcceptedVersion = tosVersionRemote;
+            print("TOS accepted. You may now use the terminal.");
+            break;
+
+        case 'stats':
+            if (window.currentStats) {
+                print("<hr>", true);
+                print(`Live Connections: <span class="cmd">${window.currentStats.active}</span>`, true);
+                print(`Terminal ID:      <span class="dim">${hwid}</span>`, true);
+                print("<hr>", true);
+            } else {
+                print("Syncing with network... try again in a moment.");
+            }
+            break;
+
+        case 'reinstall':
+            print("Clearing all local data...");
+            localStorage.clear();
+            print("Done. Rebooting...");
+            setTimeout(() => window.location.reload(), 800);
+            break;
+
+        case 'help':
+            print("<hr>", true);
+            if (_safeMode) print(`<span class="warning-text">[SAFE MODE] Plugins were not loaded.</span>`, true);
+            print("--- Built-in Commands ---");
+            for (let c in commands) print(`<span class="cmd">${c}</span>: ${commands[c]}`, true);
+            if (Object.keys(window.customHelp).length > 0) {
+                print("\n--- Plugin Commands ---");
+                for (let c in window.customHelp) print(`<span class="cmd">${c}</span>: ${window.customHelp[c]}`, true);
+            }
+            print("<hr>", true);
+            break;
+
+        case 'clear':
+            out.innerHTML = "";
+            _usersOnlineDiv = null; // reset so it gets re-appended after clear
+            break;
+
+        default:
+            print(`Unknown command: '${cmd}'. Type 'help'.`);
+    }
+}
+
+tin.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+        handle(tin.value);
+        tin.value = "";
+    } else if (e.key === "ArrowUp") {
+        if (historyIndex > 0) {
+            historyIndex--;
+            tin.value = history[historyIndex];
+        }
+        e.preventDefault();
+    } else if (e.key === "ArrowDown") {
+        if (historyIndex < history.length - 1) {
+            historyIndex++;
+            tin.value = history[historyIndex];
+        } else {
+            historyIndex = history.length;
+            tin.value = "";
+        }
+        e.preventDefault();
+    }
+});
+
+document.addEventListener("click", () => {
+    if (document.activeElement !== tin) tin.focus();
+});
+
+// ==========================================
+// FETCH + EVAL PLUGIN LOADER
+// ==========================================
+window._loadedPlugins = new Set();
+
+async function loadPluginFromUrl(url) {
+    if (window._loadedPlugins.has(url)) return;
     try {
-      const r = await fetch(config.environment + '?t=' + Date.now());
-      const code = await r.text();
-      new Function('Kernel', 'ready', code)(window.Kernel, () => events.emit('environment-loaded'));
+        const r = await fetch(url + "?t=" + Date.now());
+        if (!r.ok) throw new Error(`Server returned ${r.status}`);
+        const code = await r.text();
+
+        // Parse @requires declarations
+        const requires = [...code.matchAll(/^\/\/\s*@requires\s+(.+)$/gm)]
+            .map(m => m[1].trim())
+            .filter(Boolean);
+
+        for (const depUrl of requires) {
+            if (!window._loadedPlugins.has(depUrl)) {
+                print(`<span class="dim">[Dependency] Loading: ${depUrl}</span>`, true);
+                await loadPluginFromUrl(depUrl);
+            }
+        }
+
+        window._loadedPlugins.add(url);
+        new Function(code)();
+        print(`[Plugin Loaded]: ${url}`);
+    } catch (err) {
+        print(`<span class="danger-text">[Plugin Error] ${url}: ${err.message}</span>`, true);
+    }
+}
+
+async function loadPlugins() {
+    const pluginUrls = JSON.parse(getStorage("plugins") || "[]");
+    for (const url of pluginUrls) {
+        await loadPluginFromUrl(url);
+    }
+}
+
+// ==========================================
+// ANALYTICS & HWID ENGINE
+// ==========================================
+const GAS_URL = "https://script.google.com/macros/s/AKfycbyTb30dK2Olw4fvCb5yD4YwoVTuHpKyBfzzJ83GsZ_9hTWvwRPqTC3iIb--JMTV0tJxHA/exec";
+
+let hwid = getStorage("terminal_hwid");
+let isNewVisitor = false;
+
+if (!hwid) {
+    hwid = 'ID-' + Math.random().toString(36).substr(2, 9) + '-' + Date.now();
+    setStorage("terminal_hwid", hwid);
+    isNewVisitor = true;
+}
+
+async function syncAnalytics() {
+    try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+        const response = await fetch(`${GAS_URL}?hwid=${hwid}`, { signal: controller.signal });
+        clearTimeout(timeout);
+        const data = await response.json();
+        window.currentStats = data;
+        if (typeof data.active === "number") printUsersOnline(data.active);
+        return data;
     } catch (e) {
-      enterRecovery('Failed to boot environment: ' + e.message);
+        printUsersOnline("?");
+        return null;
     }
-  });
-})();
+}
+
+setInterval(syncAnalytics, 60000);
+
+// ==========================================
+// BOOT SEQUENCE
+// ==========================================
+async function _bootTerminal() {
+    await loadTOS();
+    print(VERSION_STRING);
+
+    // Safe mode banner
+    if (_safeMode) {
+        print("<span class='warning-text'>[ SAFE MODE — Plugins will not be loaded ]</span>", true);
+        print("<span class='dim'>Use 'loadplugins' to load them anyway, or 'plugin list' to manage.</span>", true);
+        print("<hr>", true);
+    }
+
+    // Show placeholder users online line immediately, update once analytics return
+    printUsersOnline("...");
+
+    print("<hr>", true);
+
+    // Fire analytics without awaiting — users online updates when data arrives
+    syncAnalytics();
+    print("<hr>", true);
+
+    if (_safeMode) {
+        window.customCommands["loadplugins"] = async function () {
+            print("Loading plugins...");
+            await loadPlugins();
+            delete window.customCommands["loadplugins"];
+            print("Done. All plugins loaded.");
+        };
+    } else {
+        await loadPlugins();
+    }
+
+    if (!tosAcceptedVersion)
+        print("You must accept the Terms of Service. Type 'tos' to view.");
+    else if (tosAcceptedVersion !== tosVersionRemote)
+        print("TOS updated. Type 'tos' to review and 'accept' to continue.");
+    else
+        print("Type 'help' for available operations.");
+}
+
+// ==========================================
+// BOOT INTERCEPTOR FOR INSTALLER
+// ==========================================
+const _installerPending = localStorage.getItem("run_installer") === "true";
+
+if (_installerPending) {
+    localStorage.removeItem("run_installer");
+    fetch("https://raw.githubusercontent.com/padale323/Norepinephrine-Installer/refs/heads/main/Installer.js?t=" + Date.now())
+        .then(r => {
+            if (!r.ok) throw new Error(`Server returned ${r.status}`);
+            return r.text();
+        })
+        .then(code => {
+            new Function(code)();
+        })
+        .catch(err => {
+            _bootTerminal().then(() => {
+                print(`<span class="danger-text">[Installer Error] Failed to load installer: ${err.message}</span>`, true);
+                print(`<span class="warning-text">Continuing in normal terminal mode.</span>`, true);
+            });
+        });
+} else {
+    _bootTerminal();
+}
 </script>
 </body>
 </html>
